@@ -1,4 +1,4 @@
-name: Build FORB1D APK
+name: Build FORB1D Release APK
 
 on:
   workflow_dispatch:
@@ -77,8 +77,18 @@ jobs:
           npx capacitor-assets generate --android
           npx cap sync android
 
-      - name: Build APK
+      - name: Enable R8 Obfuscation & Build Signed Release APK
         run: |
+          # Turn on R8 minification & resource shrinking
+          sed -i 's/minifyEnabled false/minifyEnabled true\n            shrinkResources true/' android/app/build.gradle
+
+          # Keep Capacitor bridge classes so R8 does not crash the app
+          cat << 'PRO' >> android/app/proguard-rules.pro
+          -keep @interface com.getcapacitor.**
+          -keep class com.getcapacitor.** { *; }
+          PRO
+
+          # Use Google Maven mirror to avoid 429 rate limits
           mkdir -p ~/.gradle/init.d
           cat << 'GROOVY' > ~/.gradle/init.d/mirror.gradle
           gradle.beforeProject { project ->
@@ -94,12 +104,33 @@ jobs:
               }
           }
           GROOVY
+
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleRelease
 
-      - name: Upload APK
+          # Generate release keystore & sign the APK
+          mkdir -p ../release_out
+          keytool -genkeypair -v -keystore ../release_out/forbid-release.jks \
+            -alias forbid -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass ForbidKey2026 -keypass ForbidKey2026 \
+            -dname "CN=FORB1D, OU=Ops, O=FORB1D, L=Net, ST=Net, C=US"
+
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -v -p 4 \
+            app/build/outputs/apk/release/app-release-unsigned.apk \
+            ../release_out/app-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks ../release_out/forbid-release.jks \
+            --ks-key-alias forbid \
+            --ks-pass pass:ForbidKey2026 \
+            --key-pass pass:ForbidKey2026 \
+            --out ../release_out/FORB1D-release.apk \
+            ../release_out/app-aligned.apk
+
+      - name: Upload Signed Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: FORB1D-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: FORB1D-RELEASE-APK
+          path: release_out/FORB1D-release.apk
