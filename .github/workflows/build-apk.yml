@@ -1,0 +1,90 @@
+name: Build FORB1D APK
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Accept Android SDK Licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+
+      - name: Create Capacitor Wrapper
+        run: |
+          mkdir -p www
+          cat << 'HTML' > www/index.html
+          <!doctype html><html><body style="background:#06060b;color:#fff;font-family:sans-serif;display:flex;height:100vh;align-items:center;justify-content:center;flex-direction:column;margin:0">
+          <h2>FORB1D OFFLINE</h2>
+          <p style="color:#8a8aa3">Check your connection and retry.</p>
+          <button onclick="location.href='https://hosting.forbidreaper.workers.dev'" style="background:#ff1e38;color:#fff;border:none;padding:12px 24px;border-radius:12px;font-weight:800">RETRY</button>
+          </body></html>
+          HTML
+
+          cat << 'JSON' > capacitor.config.json
+          {
+            "appId": "app.forbid.hosting",
+            "appName": "FORB1D",
+            "webDir": "www",
+            "server": {
+              "url": "https://hosting.forbidreaper.workers.dev",
+              "allowNavigation": ["hosting.forbidreaper.workers.dev"],
+              "androidScheme": "https",
+              "errorPath": "index.html"
+            },
+            "android": {
+              "backgroundColor": "#06060b"
+            }
+          }
+          JSON
+
+          npm init -y
+          npm install @capacitor/core@7 @capacitor/android@7
+          npm install -D @capacitor/cli@7 @capacitor/assets
+          npx cap add android
+
+      - name: Apply FORB1D Logo & Dark Splash
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil
+          mkdir -p assets
+          curl -fsSL https://hosting.forbidreaper.workers.dev/icon-512.png -o /tmp/raw.png
+          python3 -c '
+          from PIL import Image
+          bg = (6, 6, 11, 255)
+          src = Image.open("/tmp/raw.png").convert("RGBA")
+          src.resize((1024, 1024), Image.LANCZOS).save("assets/icon-only.png")
+          fg = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+          inner = src.resize((680, 680), Image.LANCZOS)
+          fg.paste(inner, (172, 172), inner)
+          fg.save("assets/icon-foreground.png")
+          Image.new("RGBA", (1024, 1024), bg).save("assets/icon-background.png")
+          sp = Image.new("RGBA", (2732, 2732), bg)
+          ic = src.resize((640, 640), Image.LANCZOS)
+          sp.paste(ic, (1046, 1046), ic)
+          sp.save("assets/splash.png")
+          sp.save("assets/splash-dark.png")
+          '
+          npx capacitor-assets generate --android
+          npx cap sync android
+
+      - name: Build APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FORB1D-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
